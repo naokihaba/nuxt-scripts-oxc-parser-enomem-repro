@@ -47,10 +47,25 @@ The `spawn ENOMEM` failure occurred on an AWS Amplify build host with these valu
 
 The kernel version is a condition, not only the memory size. With `vm.overcommit_memory=0`, `__vm_enough_memory` in `mm/util.c` does a different check before and after Linux 5.2:
 
-- Linux 5.1 and earlier, which includes 4.14: the kernel refuses a request that is larger than the free pages plus the reclaimable pages at that moment.
+- Linux 5.1 and earlier, which includes 4.14: the kernel refuses a request that is larger than its estimate of the free memory at that moment. The estimate is the free pages plus the reclaimable pages, minus reserves.
 - Linux 5.2 and later: the kernel refuses only a request that is larger than the total RAM plus swap. The commit is [`8c7829b04c52`](https://github.com/torvalds/linux/commit/8c7829b04c523cdc732cb77f59f03320e09f3386), "mm: fix false-positive OVERCOMMIT_GUESS failures".
 
-On the 4.14 host, the 6 GiB mapping is larger than the 5.8 GiB of available memory. On a host with Linux 5.2 or later and the same 7.6 GiB of memory, 6 GiB is smaller than the total RAM. I did not test such a host, but the check in the source permits the request.
+When a process creates a child process, the kernel does this check for each writable mapping of the parent. I measured this on the 4.14 build host with a small script. The script uses real memory in 64 MiB steps and spawns `/bin/true` after each step.
+
+| Mappings of the parent | `Committed_AS` | Result of the spawn |
+| --- | --- | --- |
+| No large mapping | 2.5 GiB and up | All 24 spawns succeed |
+| One 6 GiB `ArrayBuffer`, 6,291,460 kB | 8.5 GiB and up | `ENOMEM` when the estimate goes below the mapping size |
+| Two 3 GiB `ArrayBuffer`s | 8.5 GiB and up | All 24 spawns succeed |
+
+```text
+probe one-6g hog hogMiB=768 spawn=ok     estimate_kB=6306944 largest_rw_kB=6291460,786480
+probe one-6g hog hogMiB=832 spawn=ENOMEM estimate_kB=6240960 largest_rw_kB=6291460,852020
+```
+
+The spawn fails when the estimate is smaller than the one 6 GiB mapping. The total of the reservations is not the cause: two 3 GiB mappings have the same total and do not fail. Immediately after the reservation, the estimate is 6.77 GiB and the spawn succeeds. The failure starts after the build uses approximately 0.8 GiB of real memory.
+
+On a host with Linux 5.2 or later and the same 7.6 GiB of memory, 6 GiB is smaller than the total RAM. I did not test such a host, but the check in the source permits the request.
 
 ## Workaround
 
